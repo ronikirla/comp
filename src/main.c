@@ -32,8 +32,10 @@ static void print_usage(const char *prog) {
         "  --linear\n"
         "      Recency weighing with linear decay. Most recent = 1.0, oldest = 0.0.\n"
         "      Recommended long-term when most data is from your current route.\n"
-        "\n"
-        "  --sim [start_split] [start_time]\n"
+        "\n"         "  --gametime\n"
+         "      Use GameTime instead of RealTime from the splits file.\n"
+         "      Useful for games with loadless timing (e.g. in-game timers).\n"
+         "\n"        "  --sim [start_split] [start_time]\n"
         "      Simulate runs using existing split data and print success odds.\n"
         "      Optionally start from a given split number and accumulated time.\n"
         "\n"
@@ -109,6 +111,7 @@ int main(int argc, char *argv[]) {
     // Parse optional arguments
     WeightMode weight_mode = WEIGHT_GEOMETRIC;
     double weight_mul = 0.75;
+    TimeSource time_source = TIME_REALTIME;
     int mode_sim = 0;
     int mode_reset = 0;
     int mode_reset_optimal = 0;
@@ -132,6 +135,8 @@ int main(int argc, char *argv[]) {
             }
         } else if (strcmp(argv[i], "--linear") == 0) {
             weight_mode = WEIGHT_LINEAR;
+        } else if (strcmp(argv[i], "--gametime") == 0) {
+            time_source = TIME_GAMETIME;
         } else if (strcmp(argv[i], "--sim") == 0) {
             mode_sim = 1;
             if (i + 1 < argc && argv[i + 1][0] != '-') {
@@ -192,7 +197,8 @@ int main(int argc, char *argv[]) {
 
     // Parse LSS file
     SegmentPDF *segments = NULL;
-    int num_segments = parse_lss_file(file_path, &segments, weight_mode, weight_mul);
+    int num_segments = parse_lss_file(file_path, &segments, weight_mode, weight_mul,
+                                      time_source);
     if (num_segments < 0 || !segments) {
         fprintf(stderr, "Error: Failed to parse '%s'\n", file_path);
         return 1;
@@ -202,6 +208,8 @@ int main(int argc, char *argv[]) {
     printf("Weight mode: %s (%s)\n",
            weight_mode == WEIGHT_GEOMETRIC ? "geometric" : "linear",
            weight_mode == WEIGHT_GEOMETRIC ? "default -w 0.75" : "linear decay");
+    printf("Timing method: %s\n",
+           time_source == TIME_GAMETIME ? "GameTime" : "RealTime");
 
     /* ---------------------------------------------------------------- */
     /*  Execute requested mode                                           */

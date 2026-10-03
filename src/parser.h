@@ -13,6 +13,14 @@ typedef enum {
 } WeightMode;
 
 /**
+ * Which timing method to read from the .lss file.
+ */
+typedef enum {
+    TIME_REALTIME,  // use <RealTime> (default)
+    TIME_GAMETIME   // use <GameTime>
+} TimeSource;
+
+/**
  * Parse an .lss file and build an array of SegmentPDFs.
  *
  * Returns number of segments on success, -1 on failure.
@@ -23,7 +31,8 @@ typedef enum {
 int parse_lss_file(const char *path,
                    SegmentPDF **segments_out,
                    WeightMode mode,
-                   double geometric_weight);
+                   double geometric_weight,
+                   TimeSource time_source);
 
 /**
  * Free the segment array (does not free individual PDFs).

@@ -99,7 +99,8 @@ static int count_segments(xmlNodePtr segments_node) {
 }
 
 int parse_lss_file(const char *path, SegmentPDF **segments_out,
-                   WeightMode mode, double geometric_weight) {
+                   WeightMode mode, double geometric_weight,
+                   TimeSource time_source) {
     *segments_out = NULL;
 
     xmlKeepBlanksDefault(0);
@@ -138,6 +139,10 @@ int parse_lss_file(const char *path, SegmentPDF **segments_out,
         return -1;
     }
 
+    // Which timing method to read from each <Time> entry.
+    const char *time_elem = (time_source == TIME_GAMETIME) ? "GameTime"
+                                                           : "RealTime";
+
     IdSet skip_prev;
     id_set_init(&skip_prev);
 
@@ -168,10 +173,10 @@ int parse_lss_file(const char *path, SegmentPDF **segments_out,
                         int time_id = atoi((const char *)
                             xmlGetProp(time_node, (xmlChar *)"id"));
 
-                        char *rt_text = get_child_text(time_node, "RealTime");
+                        char *rt_text = get_child_text(time_node, time_elem);
 
                         if (rt_text) {
-                            // Has RealTime - it's a valid sample
+                            // Has the selected time element - valid sample
                             // But check if this id is in skip_prev
                             if (!id_set_contains(&skip_prev, time_id)) {
                                 if (temp_count >= temp_cap) {
@@ -192,7 +197,7 @@ int parse_lss_file(const char *path, SegmentPDF **segments_out,
                             }
                             free((void *)rt_text);
                         } else {
-                            // No RealTime - mark as skip
+                            // No time for the selected method - mark as skip
                             id_set_add(&current_skips, time_id);
                         }
                     }
