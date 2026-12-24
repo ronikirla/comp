@@ -384,36 +384,51 @@ void find_reset_splits(const SegmentPDF *segments, int num_segments,
 }
 
 /* ------------------------------------------------------------------ */
+/*  max_possible_total                                                 */
+/* ------------------------------------------------------------------ */
+
+Duration max_possible_total(const SegmentPDF *segments, int num_segments) {
+    Duration total = duration_zero();
+    for (int i = 0; i < num_segments; i++) {
+        if (segments[i].count == 0) continue;
+        // Samples are sorted by time after pdf_finalize().
+        total.seconds += segments[i].samples[segments[i].count - 1].time.seconds;
+    }
+    return total;
+}
+
+/* ------------------------------------------------------------------ */
 /*  find_goal_by_percentage                                            */
 /* ------------------------------------------------------------------ */
 
-void find_goal_by_percentage(const SegmentPDF *segments, int num_segments,
-                              const Duration *search_start, double target_pct) {
+Duration find_goal_by_percentage(const SegmentPDF *segments, int num_segments,
+                                  const Duration *search_start, double target_pct) {
     Duration lo = duration_zero();
     Duration hi = *search_start;
-    Duration new_goal = *search_start;
 
     for (int iter = 0; iter < 20; iter++) {
         Duration sum_lo_hi = duration_add(&lo, &hi);
-        new_goal = duration_div(&sum_lo_hi, 2.0);
+        Duration mid = duration_div(&sum_lo_hi, 2.0);
         double pct;
         Duration zero2 = duration_zero();
         simulate_runs(segments, num_segments, 0, &zero2,
-                      &new_goal, NULL, -1, &pct);
-
-        // Compare with some tolerance
-        if (fabs(pct - target_pct) < 1.0)
-            break;
+                      &mid, NULL, -1, &pct);
 
         if (pct < target_pct)
-            lo.seconds = new_goal.seconds;
+            lo.seconds = mid.seconds;
         else
-            hi.seconds = new_goal.seconds;
+            hi.seconds = mid.seconds;
     }
+
+    // Midpoint of the final bracket (same as the Python implementation)
+    Duration sum_final = duration_add(&lo, &hi);
+    Duration new_goal = duration_div(&sum_final, 2.0);
 
     double pctile = find_percentile_for_goal(segments, num_segments, &new_goal);
     if (pctile >= 0)
         print_goal_splits(segments, num_segments, pctile, &new_goal);
+
+    return new_goal;
 }
 
 /* ------------------------------------------------------------------ */

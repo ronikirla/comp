@@ -5,46 +5,65 @@
 #include <ctype.h>
 #include <math.h>
 
-static double parse_number(const char *start, const char **end) {
-    char *stop;
-    double val = strtod(start, &stop);
-    *end = stop;
-    return val;
+static bool parse_time_part(const char *start, const char *end, double *out) {
+    // Trim surrounding whitespace
+    while (start < end && isspace((unsigned char)*start)) start++;
+    while (end > start && isspace((unsigned char)*(end - 1))) end--;
+    if (start == end) return false;
+
+    // Only digits and at most one decimal point are allowed; at least one digit
+    bool seen_digit = false;
+    bool seen_dot = false;
+    for (const char *p = start; p < end; p++) {
+        if (isdigit((unsigned char)*p)) {
+            seen_digit = true;
+        } else if (*p == '.') {
+            if (seen_dot) return false;
+            seen_dot = true;
+        } else {
+            return false;
+        }
+    }
+    if (!seen_digit) return false;
+
+    char buf[64];
+    size_t len = (size_t)(end - start);
+    if (len >= sizeof(buf)) return false;
+    memcpy(buf, start, len);
+    buf[len] = '\0';
+    *out = strtod(buf, NULL);
+    return true;
 }
 
 bool duration_parse_float(const char *str, Duration *out) {
     if (!str || !out) return false;
 
-    double total_seconds = 0.0;
-    const char *p = str;
-    int parts = 0;  // track how many colon-separated parts we've processed
+    // Trim surrounding whitespace
+    while (*str && isspace((unsigned char)*str)) str++;
+    const char *end = str + strlen(str);
+    while (end > str && isspace((unsigned char)*(end - 1))) end--;
+    if (str == end) return false;
 
-    while (*p) {
-        double val = 0.0;
-        const char *num_end;
-
-        // Skip whitespace
-        while (*p && isspace((unsigned char)*p)) p++;
-        if (!*p) break;
-
-        val = parse_number(p, &num_end);
-        p = num_end;
-
-        // Skip whitespace between number and next part
-        while (*p && isspace((unsigned char)*p)) p++;
-
-        if (*p == ':') {
-            p++;
-            if (parts == 0) {
-                total_seconds += val * 3600.0;  // hours
-            } else if (parts == 1) {
-                total_seconds += val * 60.0;     // minutes
-            }
-            parts++;
-        } else {
-            total_seconds += val;  // seconds (last part)
-            break;
+    // Split on ':' into 1..3 numeric parts (ss, mm:ss, or hh:mm:ss)
+    double parts[3];
+    int nparts = 0;
+    const char *part_start = str;
+    for (const char *p = str; p <= end; p++) {
+        if (p == end || *p == ':') {
+            if (nparts >= 3) return false;
+            if (!parse_time_part(part_start, p, &parts[nparts])) return false;
+            nparts++;
+            part_start = p + 1;
         }
+    }
+
+    double total_seconds;
+    if (nparts == 1) {
+        total_seconds = parts[0];
+    } else if (nparts == 2) {
+        total_seconds = parts[0] * 60.0 + parts[1];
+    } else {
+        total_seconds = parts[0] * 3600.0 + parts[1] * 60.0 + parts[2];
     }
 
     out->seconds = total_seconds;

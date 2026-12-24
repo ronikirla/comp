@@ -10,13 +10,15 @@
 
 static void print_usage(const char *prog) {
     fprintf(stderr, "\n"
-        "Usage: %s <splits.lss> <target_time> [options]\n"
+        "Usage: %s <splits.lss> [target_time] [options]\n"
         "\n"
         "This program creates balanced LiveSplit comparisons with customizable\n"
         "parameters such as goal time and recency weighing. Outputs split times\n"
         "in text that can be copy-pasted into a custom LiveSplit comparison.\n"
         "\n"
         "Target time should be given as hh:mm:ss, mm:ss, or ss (fractional allowed).\n"
+        "Required for all modes except --findgoal, where it is optional and used as\n"
+        "the upper bound of the search (defaults to the slowest possible run).\n"
         "\n"
         "Examples:\n"
         "  %s splits.lss 0:12:34\n"
@@ -86,29 +88,14 @@ static void print_usage(const char *prog) {
 }
 
 int main(int argc, char *argv[]) {
-    if (argc < 2 || strcmp(argv[1], "--help") == 0 || strcmp(argv[1], "-h") == 0) {
-        print_usage(argv[0]);
-        return (argc < 2) ? 1 : 0;
-    }
-
-    // Parse required positional arguments
-    const char *file_path = NULL;
-    const char *goal_str = NULL;
-    int pos_idx = 1;
-
-    while (pos_idx < argc && argv[pos_idx][0] == '-') {
-        pos_idx++;
-    }
-    if (pos_idx < argc) file_path = argv[pos_idx++];
-    if (pos_idx < argc) goal_str = argv[pos_idx++];
-
-    if (!file_path || !goal_str) {
-        fprintf(stderr, "Error: Missing file path or goal time\n");
+    if (argc < 2) {
         print_usage(argv[0]);
         return 1;
     }
 
-    // Parse optional arguments
+    // Parse positional arguments and optional flags in a single pass
+    const char *file_path = NULL;
+    const char *goal_str = NULL;
     WeightMode weight_mode = WEIGHT_GEOMETRIC;
     double weight_mul = 0.75;
     TimeSource time_source = TIME_REALTIME;
@@ -129,15 +116,17 @@ int main(int argc, char *argv[]) {
     const char *out_file = NULL;
 
     for (int i = 1; i < argc; i++) {
-        if (strcmp(argv[i], "-w") == 0 || strcmp(argv[i], "--weight") == 0) {
+        const char *arg = argv[i];
+
+        if (strcmp(arg, "-w") == 0 || strcmp(arg, "--weight") == 0) {
             if (i + 1 < argc) {
                 weight_mul = atof(argv[++i]);
             }
-        } else if (strcmp(argv[i], "--linear") == 0) {
+        } else if (strcmp(arg, "--linear") == 0) {
             weight_mode = WEIGHT_LINEAR;
-        } else if (strcmp(argv[i], "--gametime") == 0) {
+        } else if (strcmp(arg, "--gametime") == 0) {
             time_source = TIME_GAMETIME;
-        } else if (strcmp(argv[i], "--sim") == 0) {
+        } else if (strcmp(arg, "--sim") == 0) {
             mode_sim = 1;
             if (i + 1 < argc && argv[i + 1][0] != '-') {
                 sim_start_split = atoi(argv[++i]);
@@ -145,35 +134,35 @@ int main(int argc, char *argv[]) {
                     duration_parse(argv[++i], &sim_start_time);
                 }
             }
-        } else if (strcmp(argv[i], "--reset") == 0) {
+        } else if (strcmp(arg, "--reset") == 0) {
             mode_reset = 1;
             if (i + 1 < argc && argv[i + 1][0] != '-') {
                 reset_iterations = atof(argv[++i]);
             }
-        } else if (strcmp(argv[i], "--reset-optimal") == 0) {
+        } else if (strcmp(arg, "--reset-optimal") == 0) {
             mode_reset_optimal = 1;
-        } else if (strcmp(argv[i], "--findgoal") == 0) {
+        } else if (strcmp(arg, "--findgoal") == 0) {
             mode_findgoal = 1;
-            if (i + 1 < argc) {
+            if (i + 1 < argc && argv[i + 1][0] != '-') {
                 findgoal_pct = atof(argv[++i]);
             }
-        } else if (strcmp(argv[i], "--out") == 0) {
+        } else if (strcmp(arg, "--out") == 0) {
             if (i + 1 < argc) {
                 out_file = argv[++i];
             }
-        } else if (strcmp(argv[i], "--optimal-bins") == 0) {
+        } else if (strcmp(arg, "--optimal-bins") == 0) {
             if (i + 1 < argc) {
                 reset_optimal_bins = atoi(argv[++i]);
             }
-        } else if (strcmp(argv[i], "--optimal-iter") == 0) {
+        } else if (strcmp(arg, "--optimal-iter") == 0) {
             if (i + 1 < argc) {
                 reset_optimal_max_iter = atoi(argv[++i]);
             }
-        } else if (strcmp(argv[i], "--optimal-tol") == 0) {
+        } else if (strcmp(arg, "--optimal-tol") == 0) {
             if (i + 1 < argc) {
                 reset_optimal_tol = atof(argv[++i]);
             }
-        } else if (strcmp(argv[i], "--sim-splits") == 0) {
+        } else if (strcmp(arg, "--sim-splits") == 0) {
             mode_sim_splits = 1;
             if (i + 1 < argc && argv[i + 1][0] != '-') {
                 sim_splits_n = atoll(argv[++i]);
@@ -181,18 +170,48 @@ int main(int argc, char *argv[]) {
                     sim_splits_k = atoi(argv[++i]);
                 }
             }
-        } else if (strcmp(argv[i], "-t") == 0 || strcmp(argv[i], "--threads") == 0) {
+        } else if (strcmp(arg, "-t") == 0 || strcmp(arg, "--threads") == 0) {
             if (i + 1 < argc) {
                 omp_set_num_threads(atoi(argv[++i]));
             }
+        } else if (strcmp(arg, "--help") == 0 || strcmp(arg, "-h") == 0) {
+            print_usage(argv[0]);
+            return 0;
+        } else if (arg[0] == '-' && arg[1] != '\0') {
+            fprintf(stderr, "Error: Unknown option '%s'\n", arg);
+            print_usage(argv[0]);
+            return 1;
+        } else if (!file_path) {
+            file_path = arg;
+        } else if (!goal_str) {
+            goal_str = arg;
+        } else {
+            fprintf(stderr, "Error: Unexpected argument '%s'\n", arg);
+            print_usage(argv[0]);
+            return 1;
         }
     }
 
-    // Parse goal time
-    Duration goal;
-    if (!duration_parse(goal_str, &goal)) {
-        fprintf(stderr, "Error: Invalid goal time format '%s'\n", goal_str);
+    if (!file_path) {
+        fprintf(stderr, "Error: Missing splits file path\n");
+        print_usage(argv[0]);
         return 1;
+    }
+    if (!goal_str && !mode_findgoal) {
+        fprintf(stderr, "Error: Missing target time\n");
+        print_usage(argv[0]);
+        return 1;
+    }
+
+    // Parse goal time (optional for --findgoal)
+    Duration goal = duration_zero();
+    bool have_goal = false;
+    if (goal_str) {
+        if (!duration_parse(goal_str, &goal)) {
+            fprintf(stderr, "Error: Invalid goal time format '%s'\n", goal_str);
+            return 1;
+        }
+        have_goal = true;
     }
 
     // Parse LSS file
@@ -211,6 +230,21 @@ int main(int argc, char *argv[]) {
     printf("Timing method: %s\n",
            time_source == TIME_GAMETIME ? "GameTime" : "RealTime");
 
+    // For --findgoal without a target time, use the slowest possible run
+    // as the upper bound of the binary search.
+    if (!have_goal) {
+        goal = max_possible_total(segments, num_segments);
+        if (goal.seconds <= 0.0) {
+            fprintf(stderr, "Error: Could not determine search bound from split data\n");
+            free_segments(segments, num_segments);
+            return 1;
+        }
+        char bound_buf[64];
+        duration_format(&goal, bound_buf, sizeof(bound_buf));
+        printf("No target time given; searching up to slowest possible run (%s)\n",
+               bound_buf);
+    }
+
     /* ---------------------------------------------------------------- */
     /*  Execute requested mode                                           */
     /* ---------------------------------------------------------------- */
@@ -223,18 +257,19 @@ int main(int argc, char *argv[]) {
             free_segments(segments, num_segments);
             return 1;
         }
-        find_goal_by_percentage(segments, num_segments, &goal, findgoal_pct);
+        Duration found_goal = find_goal_by_percentage(segments, num_segments,
+                                                       &goal, findgoal_pct);
 
         if (out_file) {
             FILE *f = fopen(out_file, "w");
             if (f) {
-                double total_sec = goal.seconds;
+                double total_sec = found_goal.seconds;
                 int hours = (int)(total_sec / 3600.0);
                 int minutes = (int)((total_sec - hours * 3600.0) / 60.0);
                 int secs = (int)(total_sec - hours * 3600.0 - minutes * 60.0);
                 char hrs_prefix[16] = {0};
                 if (hours > 0) snprintf(hrs_prefix, sizeof(hrs_prefix), "%02d:", hours);
-                fprintf(f, "Simulated top %.1f%% time: %s%d:%02d\n",
+                fprintf(f, "Simulated top %g%% time: %s%d:%02d\n",
                         findgoal_pct, hrs_prefix, minutes, secs);
                 fclose(f);
                 printf("Result written to '%s'\n", out_file);

@@ -68,11 +68,17 @@ void find_reset_splits(const SegmentPDF *segments, int num_segments,
                        const Duration *goal, double max_iterations);
 
 /**
- * Find a goal time that matches a target success percentage,
- * then print the corresponding splits.
+ * Compute the slowest possible total time (sum of each segment's
+ * maximum sample time). Useful as an upper bound for goal searches.
  */
-void find_goal_by_percentage(const SegmentPDF *segments, int num_segments,
-                              const Duration *search_start, double target_pct);
+Duration max_possible_total(const SegmentPDF *segments, int num_segments);
+
+/**
+ * Find a goal time that matches a target success percentage,
+ * then print the corresponding splits. Returns the found goal time.
+ */
+Duration find_goal_by_percentage(const SegmentPDF *segments, int num_segments,
+                                  const Duration *search_start, double target_pct);
 
 /**
  * Run a simple simulation and print the percentage.
