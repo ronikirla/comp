@@ -123,6 +123,159 @@ void print_goal_splits(const SegmentPDF *segments, int num_segments,
 }
 
 /* ------------------------------------------------------------------ */
+/*  simulate_one  (single Monte Carlo run)                             */
+/* ------------------------------------------------------------------ */
+
+static inline int simulate_one(const SegmentLookup *lookups, int num_segments,
+                               int start_segment, double start_sec,
+                               double goal_sec, const Duration *reset_times,
+                               RNG *rng) {
+    double sum = start_sec;
+    int skip = start_segment;
+    int hit_reset = 0;
+
+    double percentile = rng_double(rng);
+    int pidx = (int)(percentile * 100.0 + 0.5);
+    if (pidx > 100) pidx = 100;
+    if (pidx < 0) pidx = 0;
+
+    int reroll = 1;  // chunk_size = 1 (no chunking)
+
+    for (int idx = 0; idx < num_segments; idx++) {
+        /* Python: skip decrement is after the if block,
+           so skipped segments are completely bypassed */
+        if (skip > 0) {
+            skip--;
+            continue;
+        }
+
+        if (!lookups[idx].valid) continue;
+        sum += lookups[idx].times[pidx].seconds;
+
+        /* Python: reset check is INSIDE "if skip <= 0:",
+           AFTER adding time to sum */
+        if (reset_times && idx < num_segments - 1) {
+            if (reset_times[idx].seconds > 0 &&
+                sum > reset_times[idx].seconds) {
+                hit_reset = 1;
+                break;
+            }
+        }
+
+        reroll--;
+        if (reroll <= 0) {
+            percentile = rng_double(rng);
+            pidx = (int)(percentile * 100.0 + 0.5);
+            if (pidx > 100) pidx = 100;
+            if (pidx < 0) pidx = 0;
+            reroll = 1;
+        }
+    }
+
+    // Python uses "s <= g" (inclusive)
+    return (!hit_reset && sum <= goal_sec) ? 1 : 0;
+}
+
+/* ------------------------------------------------------------------ */
+/*  Fixed-count parallel batch                                         */
+/* ------------------------------------------------------------------ */
+
+static long long run_sim_batch(const SegmentLookup *lookups, int num_segments,
+                               int start_segment, double start_sec,
+                               double goal_sec, const Duration *reset_times,
+                               long long n_sims, uint64_t seed) {
+    long long success = 0;
+
+#pragma omp parallel reduction(+ : success)
+    {
+        int tid = omp_get_thread_num();
+        RNG rng = rng_seed(seed + (uint64_t)(tid + 1) * 2654435761ULL);
+
+#pragma omp for schedule(static)
+        for (long long i = 0; i < n_sims; i++) {
+            success += simulate_one(lookups, num_segments, start_segment,
+                                    start_sec, goal_sec, reset_times, &rng);
+        }
+    }
+
+    return success;
+}
+
+/* ------------------------------------------------------------------ */
+/*  estimate_pct  (adaptive Monte Carlo estimate)                      */
+/* ------------------------------------------------------------------ */
+
+typedef struct {
+    long long pilot;      // initial batch size
+    long long low_min;    // minimum total when estimated pct < 0.05%
+    long long max_sims;   // hard cap on total simulations
+    double rel_se;        // relative standard-error target (fraction of pct)
+    double min_se;        // absolute standard-error floor (percentage points)
+    uint64_t seed;
+} EstimateParams;
+
+typedef struct {
+    double pct;
+    long long sims;
+} EstimateResult;
+
+/*
+ * Estimate the success percentage with a controlled standard error.
+ *
+ * A pilot batch runs first. If target_pct > 0 and the pilot estimate is
+ * clearly outside [0.5 * target, 1.5 * target], the estimate is returned
+ * immediately (enough to decide search direction). Otherwise the sample
+ * is extended to the number of simulations needed to reach the requested
+ * standard error, all in at most two barrier-free parallel loops.
+ */
+static EstimateResult estimate_pct(const SegmentLookup *lookups,
+                                   int num_segments,
+                                   int start_segment, double start_sec,
+                                   double goal_sec, const Duration *reset_times,
+                                   double target_pct,
+                                   const EstimateParams *params) {
+    long long n = params->pilot;
+    long long success = run_sim_batch(lookups, num_segments, start_segment,
+                                      start_sec, goal_sec, reset_times,
+                                      n, params->seed);
+
+    double pct = 100.0 * success / (double)n;
+
+    if (target_pct > 0 &&
+        (pct <= target_pct * 0.5 || pct >= target_pct * 1.5)) {
+        EstimateResult r = { pct, n };
+        return r;
+    }
+
+    long long needed = n;
+    if (success == 0) {
+        needed = params->low_min;
+    } else {
+        double p = (double)success / (double)n;
+        double target_se = pct * params->rel_se;
+        if (target_se < params->min_se) target_se = params->min_se;
+
+        double needed_d = (p * (1.0 - p) * 10000.0) / (target_se * target_se);
+        needed = (long long)ceil(needed_d);
+        if (needed < n) needed = n;
+        if (pct < 0.05 && needed < params->low_min) needed = params->low_min;
+    }
+    if (needed > params->max_sims) needed = params->max_sims;
+
+    if (needed > n) {
+        success += run_sim_batch(lookups, num_segments, start_segment,
+                                 start_sec, goal_sec, reset_times,
+                                 needed - n,
+                                 params->seed * 6364136223846793005ULL + 1);
+        n = needed;
+        pct = 100.0 * success / (double)n;
+    }
+
+    EstimateResult r = { pct, n };
+    return r;
+}
+
+/* ------------------------------------------------------------------ */
 /*  simulate_runs  (parallel Monte Carlo via OpenMP)                   */
 /* ------------------------------------------------------------------ */
 
@@ -137,144 +290,21 @@ long long simulate_runs(const SegmentPDF *segments, int num_segments,
         return 0;
     }
 
-    double goal_sec = goal->seconds;
-    double start_sec = start_time->seconds;
+    EstimateParams params;
+    params.pilot = 20000;
+    params.low_min = (target_pct > 0) ? 100000 : 200000;
+    params.max_sims = 2000000;
+    params.rel_se = 0.005;
+    params.min_se = 0.01;
+    params.seed = 0x243F6A8885A308D3ULL;
 
-    long long count = 0;
-    long long success = 0;
-    int convergence = 0;
-    double prev_pct = -1.0;
+    EstimateResult est = estimate_pct(lookups, num_segments, start_segment,
+                                      start_time->seconds, goal->seconds,
+                                      reset_times, target_pct, &params);
 
-    // Process in batches for progress tracking and convergence detection
-    const long long BATCH = 64;
-    const int MAX_BATCHES = 100000;  // safety limit
-    int batches = 0;
-
-    while (batches < MAX_BATCHES) {
-        long long batch_count = 0;
-        long long batch_success = 0;
-
-#pragma omp parallel reduction(+ : batch_count, batch_success)
-        {
-            long long tid = omp_get_thread_num();
-            RNG rng = rng_seed((uint64_t)(count + tid + 1) * 2654435761ULL);
-
-            long long local_count = 0;
-            long long local_success = 0;
-
-            // Each thread does BATCH simulations independently
-            for (long long b = 0; b < BATCH; b++) {
-                double sum = start_sec;
-                int skip = start_segment;
-                int hit_reset = 0;
-
-                // Each thread gets its own RNG stream
-                double percentile = rng_double(&rng);
-                int pidx = (int)(percentile * 100.0 + 0.5);
-                if (pidx > 100) pidx = 100;
-                if (pidx < 0) pidx = 0;
-
-                int reroll = 1;  // chunk_size = 1 (no chunking)
-
-                for (int idx = 0; idx < num_segments; idx++) {
-                    /* Python: skip decrement is after the if block,
-                       so skipped segments are completely bypassed */
-                    if (skip > 0) {
-                        skip--;
-                        continue;
-                    }
-
-                    if (!lookups[idx].valid) continue;
-                    sum += lookups[idx].times[pidx].seconds;
-
-                    /* Python: reset check is INSIDE "if skip <= 0:",
-                       AFTER adding time to sum */
-                    if (reset_times && idx < num_segments - 1) {
-                        if (reset_times[idx].seconds > 0 &&
-                            sum > reset_times[idx].seconds) {
-                            hit_reset = 1;
-                            break;
-                        }
-                    }
-
-                    reroll--;
-                    if (reroll <= 0) {
-                        percentile = rng_double(&rng);
-                        pidx = (int)(percentile * 100.0 + 0.5);
-                        if (pidx > 100) pidx = 100;
-                        if (pidx < 0) pidx = 0;
-                        reroll = 1;
-                    }
-                }
-
-                local_count++;
-                // Python uses "s <= g" (inclusive)
-                if (!hit_reset && sum <= goal_sec)
-                    local_success++;
-            }
-            batch_count += local_count;
-            batch_success += local_success;
-        }
-
-        count += batch_count;
-        success += batch_success;
-        batches++;
-
-        // Convergence check after 10000 simulations
-        if (count >= 10000) {
-            double pct = (success / (double)count) * 100.0;
-
-            if (target_pct > 0) {
-                if (pct <= target_pct * 0.5 || pct >= target_pct * 1.5) {
-                    break;
-                }
-                if (prev_pct < 0) {
-                    prev_pct = pct;
-                    convergence = 0;
-                } else if (prev_pct == 0.0) {
-                    // Don't converge on zero until we've seen enough runs
-                    // (Python requires 10000+ total before convergence check)
-                    if (pct < 0.05 && count > 100000) {
-                        convergence++;
-                        if (convergence >= 20) goto done;
-                    } else {
-                        prev_pct = pct;
-                        convergence = 0;
-                    }
-                } else if (pct <= prev_pct * 1.001 && pct >= prev_pct * 0.999) {
-                    convergence++;
-                    if (convergence >= 50) goto done;
-                } else {
-                    prev_pct = pct;
-                    convergence = 0;
-                }
-            } else {
-                if (prev_pct < 0) {
-                    prev_pct = pct;
-                    convergence = 0;
-                } else if (prev_pct == 0.0) {
-                    if (pct < 0.05 && count > 200000) {
-                        convergence++;
-                        if (convergence >= 50) goto done;
-                    } else {
-                        prev_pct = pct;
-                        convergence = 0;
-                    }
-                } else if (pct <= prev_pct * 1.001 && pct >= prev_pct * 0.999) {
-                    convergence++;
-                    if (convergence >= 100) goto done;
-                } else {
-                    prev_pct = pct;
-                    convergence = 0;
-                }
-            }
-        }
-    }
-
-done:
-    *result = (count > 0) ? (success / (double)count) * 100.0 : 0.0;
     free_lookups(lookups, num_segments);
-    return count;
+    *result = est.pct;
+    return est.sims;
 }
 
 /* ------------------------------------------------------------------ */
@@ -406,19 +436,33 @@ Duration find_goal_by_percentage(const SegmentPDF *segments, int num_segments,
     Duration lo = duration_zero();
     Duration hi = *search_start;
 
+    SegmentLookup *lookups = precompute_lookups(segments, num_segments);
+    if (!lookups) return *search_start;
+
     for (int iter = 0; iter < 20; iter++) {
         Duration sum_lo_hi = duration_add(&lo, &hi);
         Duration mid = duration_div(&sum_lo_hi, 2.0);
-        double pct;
-        Duration zero2 = duration_zero();
-        simulate_runs(segments, num_segments, 0, &zero2,
-                      &mid, NULL, -1, &pct);
+
+        EstimateParams params;
+        params.pilot = 20000;
+        params.low_min = 100000;
+        params.max_sims = 2000000;
+        params.rel_se = 0.002;  // 0.2% relative standard error
+        params.min_se = 0.03;   // percentage points, absolute floor
+        params.seed = 0x9E3779B97F4A7C15ULL +
+                      (uint64_t)iter * 0x100000001B3ULL;
+
+        EstimateResult est = estimate_pct(lookups, num_segments, 0, 0.0,
+                                          mid.seconds, NULL, target_pct, &params);
+        double pct = est.pct;
 
         if (pct < target_pct)
             lo.seconds = mid.seconds;
         else
             hi.seconds = mid.seconds;
     }
+
+    free_lookups(lookups, num_segments);
 
     // Midpoint of the final bracket (same as the Python implementation)
     Duration sum_final = duration_add(&lo, &hi);
