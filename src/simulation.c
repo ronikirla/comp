@@ -424,10 +424,6 @@ Duration find_goal_by_percentage(const SegmentPDF *segments, int num_segments,
     Duration sum_final = duration_add(&lo, &hi);
     Duration new_goal = duration_div(&sum_final, 2.0);
 
-    double pctile = find_percentile_for_goal(segments, num_segments, &new_goal);
-    if (pctile >= 0)
-        print_goal_splits(segments, num_segments, pctile, &new_goal);
-
     return new_goal;
 }
 

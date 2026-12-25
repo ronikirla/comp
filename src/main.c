@@ -75,8 +75,8 @@ static void print_usage(const char *prog) {
           "      Generate goal splits via Monte Carlo simulation + conditional averaging.\n"
           "      Runs N full simulations, picks the K runs closest to the goal time,\n"
           "      then averages the per-segment times of those K runs. This produces\n"
-          "      more realistic splits than the default single-percentile approach.\n"
-          "      Default: 500000 simulations, 10000 closest runs.\n"
+          "      more realistic splits than the default single-percentile approach.\n"        "      Can be combined with --findgoal to average the runs closest to the\n"
+        "      simulated goal time instead of using a single percentile.\n"          "      Default: 500000 simulations, 10000 closest runs.\n"
          "\n"
          "  -t, --threads <count>\n"
         "      Number of threads for parallel simulation. Default: all available.\n"
@@ -259,6 +259,18 @@ int main(int argc, char *argv[]) {
         }
         Duration found_goal = find_goal_by_percentage(segments, num_segments,
                                                        &goal, findgoal_pct);
+
+        if (mode_sim_splits) {
+            // Average the simulated runs closest to the found goal instead
+            // of using a single percentile for every segment.
+            generate_sim_splits(segments, num_segments, &found_goal,
+                                sim_splits_n, sim_splits_k);
+        } else {
+            double pctile = find_percentile_for_goal(segments, num_segments,
+                                                     &found_goal);
+            if (pctile >= 0.0)
+                print_goal_splits(segments, num_segments, pctile, &found_goal);
+        }
 
         if (out_file) {
             FILE *f = fopen(out_file, "w");

@@ -74,8 +74,8 @@ void find_reset_splits(const SegmentPDF *segments, int num_segments,
 Duration max_possible_total(const SegmentPDF *segments, int num_segments);
 
 /**
- * Find a goal time that matches a target success percentage,
- * then print the corresponding splits. Returns the found goal time.
+ * Find a goal time that matches a target success percentage.
+ * Returns the found goal time; the caller decides how to print splits.
  */
 Duration find_goal_by_percentage(const SegmentPDF *segments, int num_segments,
                                   const Duration *search_start, double target_pct);
